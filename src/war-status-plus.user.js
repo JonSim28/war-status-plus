@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JSim War Station Plus
 // @namespace    torn-war-status-plus
-// @version      5.92
+// @version      5.93
 // @description  ⚔️ war pop-out with Intel: statuses, hospital timers, travel ETAs, alerts, chain watcher, bars, FFScouter, hit log, target calling
 // @match        https://www.torn.com/*
 // @grant        GM_xmlhttpRequest
@@ -46,7 +46,7 @@
     trackerUrl2: 'https://script.google.com/macros/s/AKfycbyPTSFRfxwQ3TaT3K9ZS5O8YrhzOk0RjpfS5T_0WpnzEFlj6rpG5mdfmhx6a9-lTrjC/exec'
   };
 
-  const WSP_VERSION = '5.92';
+  const WSP_VERSION = '5.93';
   // TornPDA swaps this placeholder for your saved API key automatically. When the auto-updating loader runs this
   // code, PDA only swaps it in the loader, so the loader hands the key over as __wspPdaKey.
   /* global __wspPdaKey, __wspPreset, __wspFrom */
@@ -717,6 +717,7 @@
       if (u.cooldowns) S.cd = u.cooldowns;
       shareTick();
       loadPerks();
+      loadBlood();
       if (u.attacks) S.attacks = u.attacks;
       S.uAt = Date.now();
 
@@ -1666,6 +1667,34 @@
     'B-': ['B-', 'O-'], 'B+': ['B+', 'B-', 'O+', 'O-'], 'AB-': ['AB-', 'A-', 'B-', 'O-'],
     'AB+': ['AB+', 'AB-', 'A+', 'A-', 'B+', 'B-', 'O+', 'O-']
   };
+  // Your blood type, read from Torn (API v2 user/bloodtype) once a day; the Settings choice is only a fallback
+  S.bloodApi = load('wsp_blood', null); // { type, ok: [...], at }
+  const BLOOD_RE = /\b(AB|A|B|O)\s*([+-])/i;
+  const bloodOf = v => { const m = String(v || '').match(BLOOD_RE); return m ? m[1].toUpperCase() + m[2] : ''; };
+  async function loadBlood() {
+    const c = S.bloodApi;
+    if (c && Date.now() - c.at < (c.type ? 24 : 6) * 3600e3) return;
+    S.bloodApi = Object.assign({}, c || {}, { at: Date.now() }); save('wsp_blood', S.bloodApi); // one try per period
+    try {
+      const key = getKey(); if (!key) return;
+      const j = await getJSON(`https://api.torn.com/v2/user/bloodtype?key=${key}&comment=WarStatusPlus`);
+      if (!j || j.error) return;
+      let type = '', ok = [];
+      const walk = (o, k) => {
+        if (o == null) return;
+        if (typeof o === 'string') { const t = bloodOf(o); if (t) { if (/compat|can|bags?|safe/i.test(k || '')) ok.push(t); else if (!type) type = t; } return; }
+        if (Array.isArray(o)) { o.forEach(x => walk(x, k)); return; }
+        if (typeof o === 'object') for (const kk in o) walk(o[kk], /compat|can|bags?|safe/i.test(k || '') ? k : kk);
+      };
+      walk(j.bloodtype || j, '');
+      if (!type) return;
+      ok = [...new Set(ok)];
+      S.bloodApi = { type, ok: ok.length ? ok : BLOOD_OK[type] || [type], at: Date.now() };
+      save('wsp_blood', S.bloodApi);
+    } catch (e) { /* key without access, or not reachable: the Settings choice is used */ }
+  }
+  const myBlood = () => (S.bloodApi && S.bloodApi.type) || cfg.blood || '';
+  const bloodOk = t => (t && S.bloodApi && S.bloodApi.type === t && S.bloodApi.ok && S.bloodApi.ok.length ? S.bloodApi.ok : BLOOD_OK[t]) || null;
   function medKind(text) {
     const t = text.toLowerCase();
     if (/irradiated|empty blood/.test(t)) return null;
@@ -2043,10 +2072,11 @@
       return;
     }
     if (!medbar.isConnected) document.body.appendChild(medbar);
-    const okTypes = W === 'blood' ? (BLOOD_OK[cfg.blood] || null) : null;
-    const okBad = W === 'hosp' ? (BLOOD_OK[cfg.blood] || null) : null; // the safe list; anything else puts you in hospital
+    const BT = myBlood();
+    const okTypes = W === 'blood' ? bloodOk(BT) : null;
+    const okBad = W === 'hosp' ? bloodOk(BT) : null; // the safe list; anything else puts you in hospital
     const hosp = W === 'hosp';
-    let label = `${isDrug(W) ? LEAF : hosp ? '\u{1F3E5}' : MEDBOX.replace('class="wsp-box"', 'class="wsp-box" style="display:inline;vertical-align:-.25em;width:1.2em;height:1.1em"')} ${hosp ? 'Self-hospital:' : 'Looking for'} <span class="k">${wantName(W)}${W === 'blood' && cfg.blood ? ' ' + cfg.blood : ''}</span>`;
+    let label = `${isDrug(W) ? LEAF : hosp ? '\u{1F3E5}' : MEDBOX.replace('class="wsp-box"', 'class="wsp-box" style="display:inline;vertical-align:-.25em;width:1.2em;height:1.1em"')} ${hosp ? 'Self-hospital:' : 'Looking for'} <span class="k">${wantName(W)}${W === 'blood' && BT ? ' ' + BT : ''}</span>`;
     if (isDrug(W) && S.cd) {
       const left = S.cd.drug - (Date.now() - S.uAt) / 1000;
       if (left > 0) label += ` \u00b7 <span style="color:#ff5a5a">drug cooldown ${fmt(left)}</span>`;
@@ -2056,7 +2086,7 @@
       if (over >= 0) label += ` \u00b7 <span style="color:#ff5a5a">medical cooldown full, wait ${fmt(over)}</span>`;
     }
     if (W === 'blood') {
-      const extra = okTypes ? okTypes.filter(t => t !== cfg.blood) : null;
+      const extra = okTypes ? okTypes.filter(t => t !== BT) : null;
       label += okTypes ? (extra.length ? ` · also safe: <span class="o">${extra.join(', ')}</span>` : ' · only your own type is safe')
                        : ' · set your blood type in ⚙️ Settings';
     }
@@ -2073,7 +2103,7 @@
         if (k.kind === 'ipecac') cls = 'pref';
         else if (k.kind === 'blood' && okBad && !okBad.includes(k.type)) cls = 'ok';
       } else if (k && W === 'blood' && k.kind === 'blood') {
-        if (k.type === cfg.blood) cls = 'pref';
+        if (k.type === BT) cls = 'pref';
         else if (!okTypes || okTypes.includes(k.type)) cls = 'ok'; // no blood type set: show every bag
       } else if (k && k.kind === W) cls = 'pref';
       li.classList.toggle('wsp-med-pref', cls === 'pref');
@@ -2085,12 +2115,12 @@
         if (rank < firstRank) { first = li; firstRank = rank; firstType = k.type || ''; }
       }
     });
-    if (W === 'blood' && cfg.blood && first && firstRank >= 0) label += ` \u00b7 none of yours, using <span class="o">${firstType}</span>`;
+    if (W === 'blood' && BT && first && firstRank >= 0) label += ` \u00b7 none of yours, using <span class="o">${firstType}</span>`;
     if (hosp) {
       if (first && firstRank >= 0) label += ` \u00b7 no Ipecac, using <span class="o">blood bag ${firstType}</span> (wrong type)`;
       else if (!first && !okBad) label += ' \u00b7 <span style="color:#ff5a5a">no Ipecac - set your blood type in \u2699\ufe0f Settings to use a wrong blood bag</span>';
       else if (!first && items.length > 5) label += ' \u00b7 <span style="color:#ff5a5a">no Ipecac or wrong-type blood bag here</span>';
-    } else if (!count && W === 'blood' && cfg.blood && [...items].some(li => /blood bag/i.test(li.textContent || ''))) label += ' · <span style="color:#ff5a5a">no safe bag here</span>';
+    } else if (!count && W === 'blood' && BT && [...items].some(li => /blood bag/i.test(li.textContent || ''))) label += ' · <span style="color:#ff5a5a">no safe bag here</span>';
     else if (!count && items.length > 5) label += ' · <span style="opacity:.7">none found</span>';
     medTarget = first;
     if (medLbl.innerHTML !== label) medLbl.innerHTML = label;
@@ -2590,9 +2620,9 @@
       <label class="wsp-set">Preferred medication <select id="wsp-c-med">
         ${Object.entries(MED_NAMES).map(([k, v]) => `<option value="${k}" ${cfg.med === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label class="wsp-set">Your blood type <select id="wsp-c-blood">
-        <option value="">Not set</option>
+        <option value="">${S.bloodApi && S.bloodApi.type ? 'Auto (' + S.bloodApi.type + ' from Torn)' : 'Not set'}</option>
         ${Object.keys(BLOOD_OK).map(t => `<option value="${t}" ${cfg.blood === t ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-      <div class="wsp-help">Highlighted on the faction armoury's medical page. For blood bags, every bag safe for your blood type is highlighted too.</div>
+      <div class="wsp-help">Highlighted on the faction armoury's medical page. For blood bags, every bag safe for your blood type is highlighted too. ${S.bloodApi && S.bloodApi.type ? `Your blood type is read from Torn: <b>${S.bloodApi.type}</b> (safe bags: ${(S.bloodApi.ok || []).join(', ')}), so you don't need to set it.` : 'Torn will fill this in automatically once your key can read your blood type; until then pick it here.'}</div>
       <label class="wsp-set">Medical cooldown limit <select id="wsp-c-medCap">
         ${[['auto', 'Auto (' + (medCap() / 3600).toFixed(medCap() % 3600 ? 1 : 0) + 'h from your perks)'], ['6', '6 hours'], ['7', '7 hours'], ['8', '8 hours'], ['9', '9 hours']].map(([k, v]) => `<option value="${k}" ${String(cfg.medCap || 'auto') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <div class="wsp-help">The 💉 timer is green while you can still use meds and red once your cooldown is at the limit. Faction perks can raise the 6-hour limit.</div>
@@ -3131,16 +3161,33 @@
 
     // Torn's API only gives other players' drug totals as a daily snapshot, so for our own faction
     // the live timers come from the armoury log: "X used one of the faction's Xanax items".
-    const arm = { at: 0, busy: false, err: '', last: W.load('wsp_armlog', {}) }; // last[id] = { x: ts, v: ts }
+    const arm = { at: 0, busy: false, err: '', last: W.load('wsp_armlog', {}), since: W.load('wsp_armsince', 0) }; // last[id] = { x: ts, v: ts }
     async function loadArmoury() {
       const S = W.state, key = W.getKey();
       if (arm.busy || !key || !(S.mine && S.mine.ID)) return;
       arm.busy = true; arm.at = Date.now();
       try {
         let items = [];
-        const j = await W.getJSON(`https://api.torn.com/v2/faction/news?cat=armoryAction&striptags=false&limit=100&sort=DESC&key=${key}&comment=WarStatusPlus`);
-        if (j && Array.isArray(j.news)) items = j.news.map(n => ({ t: n.text || '', ts: n.timestamp }));
-        else {
+        // Only what's new since the last read (timers only need the last 12 hours). A busy armoury can log more than
+        // 100 entries, even in the same second: follow Torn's 'next' links (nanostamp cursor) for the rest.
+        const now = Math.floor(Date.now() / 1000);
+        const from = Math.max(arm.since || 0, now - 12 * 3600);
+        const withKey = u => u + (/[?&]key=/.test(u) ? '' : (u.includes('?') ? '&' : '?') + `key=${key}&comment=WarStatusPlus`);
+        let url = `https://api.torn.com/v2/faction/news?cat=armoryAction&striptags=false&limit=100&sort=DESC&from=${from}&key=${key}&comment=WarStatusPlus`;
+        let j = await W.getJSON(url), pages = 0;
+        if (j && Array.isArray(j.news)) {
+          for (;;) {
+            const got = j.news.map(n => ({ t: n.text || '', ts: n.timestamp }));
+            items = items.concat(got);
+            const next = j._metadata && j._metadata.links && j._metadata.links.next;
+            const oldest = got.length ? Math.min(...got.map(g => g.ts || 0)) : 0;
+            if (got.length < 100 || !next || oldest < from || ++pages >= 10) break;
+            j = await W.getJSON(withKey(next));
+            if (!j || !Array.isArray(j.news)) break;
+          }
+          const newest = items.reduce((m, n) => Math.max(m, n.ts || 0), 0);
+          if (newest) { arm.since = newest; W.save('wsp_armsince', newest); }
+        } else {
           const j1 = await W.getJSON(`https://api.torn.com/faction/?selections=armorynews&key=${key}&comment=WarStatusPlus`);
           if (j1 && j1.error) throw new Error(j1.error.error);
           items = Object.values((j1 && j1.armorynews) || {}).map(n => ({ t: n.news || '', ts: n.timestamp }));
