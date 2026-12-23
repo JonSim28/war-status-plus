@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JSim War Station Plus
 // @namespace    torn-war-status-plus
-// @version      5.93
+// @version      5.94
 // @description  ⚔️ war pop-out with Intel: statuses, hospital timers, travel ETAs, alerts, chain watcher, bars, FFScouter, hit log, target calling
 // @match        https://www.torn.com/*
 // @grant        GM_xmlhttpRequest
@@ -46,7 +46,7 @@
     trackerUrl2: 'https://script.google.com/macros/s/AKfycbyPTSFRfxwQ3TaT3K9ZS5O8YrhzOk0RjpfS5T_0WpnzEFlj6rpG5mdfmhx6a9-lTrjC/exec'
   };
 
-  const WSP_VERSION = '5.93';
+  const WSP_VERSION = '5.94';
   // TornPDA swaps this placeholder for your saved API key automatically. When the auto-updating loader runs this
   // code, PDA only swaps it in the loader, so the loader hands the key over as __wspPdaKey.
   /* global __wspPdaKey, __wspPreset, __wspFrom */
@@ -958,9 +958,12 @@
       chain: a.chain || 0,
       ranked_war: a.is_ranked_war === true ? 1 : a.is_ranked_war === false ? 0 : undefined,
       stealthed: a.is_stealthed ? 1 : 0,
-      timestamp_started: a.started || a.timestamp_started || 0
+      timestamp_started: a.started || a.timestamp_started || 0,
+      timestamp_ended: a.ended || a.timestamp_ended || 0
     }));
   }
+  // Torn pages the attack log by the time an attack ENDED, so paging has to follow that time too
+  const atkTime = a => a.timestamp_ended || a.timestamp_started || 0;
   // The v2 log can be split into our attacks (outgoing) and attacks on us (incoming); read both
   const atkDirs = () => (S.noAtkV2 ? [''] : S.noDirFilter ? [''] : ['outgoing', 'incoming']);
   async function pageBack(to, floor, maxPages, dir) { // read older attacks; returns where to carry on (0 = finished)
@@ -975,9 +978,12 @@
       }
       if (!list) list = Object.values((await api('faction/', `attacks&from=${floor}&to=${to}`)).attacks || {});
       addWins(list);
-      const ts = list.map(a => a.timestamp_started).filter(Boolean);
+      const ts = list.map(atkTime).filter(Boolean);
       if (list.length < 100 || !ts.length || Math.max(...ts) > to) return 0; // done, or the range was ignored
-      to = Math.min(...ts) - 1;
+      // carry on from the oldest end time on this page (inclusive, so attacks ending in that same second aren't skipped;
+      // ones already counted are recognised by their code). If a whole page ended in one second, step past it.
+      const next = Math.min(...ts);
+      to = next < to ? next : next - 1;
       if (to <= floor) return 0;
     }
     return to;
@@ -986,7 +992,7 @@
     const ws = winsLoad();
     if (!ws) return;
     addWins(latest);
-    const ts = latest.map(a => a.timestamp_started).filter(Boolean);
+    const ts = latest.map(atkTime).filter(Boolean);
     if (ts.length) {
       const newest = Math.max(...ts), oldest = Math.min(...ts), start = S.war.war.start;
       ws.back = ws.back || {};
